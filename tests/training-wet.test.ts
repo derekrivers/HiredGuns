@@ -32,6 +32,45 @@ function expectHeads(level:Parameters<typeof stepWet>[0],c:TrainingCandidate){
   else{const p=c.world.mercenaries[owner]!;expect(head&~mask).toBe((((32+owner*4+p.facing)<<11)|(owner<<23)|2)&~mask);}
  }
 }
+async function wetStairFixture(){
+ const {level,baseline}=await fixture();
+ const dry={...level.starts[3]!,z:2},wet={...dry,y:dry.y-1,z:1};
+ level.starts[3]=dry;
+ // Semantic north-down block and south-up auxiliary; all geometry is synthetic.
+ level.layers[0][cellIndex(level,{...dry,z:1})]=(18<<11)|2;
+ level.layers[0][cellIndex(level,wet)]=((10<<28)|32|4|(2<<17))>>>0;
+ level.layers[2][cellIndex(level,wet)]=0xffffffff;
+ const c=initialWet(level,baseline,[1,0,3,4],{mode:'navigation',timeLimit:null});
+ c.session.wet!.drownCounter=49;c.session.wet!.fallCounter=5;
+ return {level,c,dry,wet};
+}
+it('composes dry/wet stair descent and dry ascent across pre-control drowning and fall pulses',async()=>{
+ const {level,c,dry,wet}=await wetStairFixture(),dryIndex=cellIndex(level,dry),wetIndex=cellIndex(level,wet);
+ const commands:PlayerCommand[]=[{mercenaryId:3,action:'forward'}],before=structuredClone({level,c,commands});
+ const entered=stepWet(level,c.session,c.world,commands),entry=entered.session.wet!,actor=entry.actors[3]!;
+ expect(entered.events).toMatchObject([{mercenaryId:3,kind:'moved'}]);expect(entered.world.mercenaries[3]).toEqual({...wet,id:3});
+ expect(entry.drownCounter).toBe(0);expect(entry.fallCounter).toBe(6);
+ expect(actor).toMatchObject({old:dryIndex,current:wetIndex,entries:1,delay:0,itemPasses:0,lastInventoryStatus:'not-visited',body:{underwaterCount:0}});
+ expectHeads(level,entered);expect(entry.overlays.find(x=>x[0]===dryIndex)![1]&~0xf07e07fd).toBe(0);
+ expect(entry.overlays.find(x=>x[0]===wetIndex)![2]).toBe(0xdfffffff);
+ expect({level,c,commands}).toEqual(before);
+ entry.drownCounter=49; // Seed the next drowning boundary while retaining fallCounter=6.
+ const back:PlayerCommand[]=[{mercenaryId:3,action:'backward'}],beforeReturn=structuredClone({level,entered,back});
+ const returned=stepWet(level,entered.session,entered.world,back),state=returned.session.wet!;
+ expect(returned.events).toMatchObject([{mercenaryId:3,kind:'moved'}]);expect(returned.world.mercenaries[3]).toEqual({...dry,id:3});
+ expect(state.drownCounter).toBe(0);expect(state.fallCounter).toBe(1);
+ expect(state.actors[3]).toMatchObject({old:wetIndex,current:dryIndex,entries:1,delay:2,itemPasses:1,lastInventoryStatus:'processed',body:{underwaterCount:1}});
+ expectHeads(level,returned);expect(state.overlays.find(x=>x[0]===wetIndex)![1]&~0xf07e07fd).toBe(0);
+ expect({level,entered,back}).toEqual(beforeReturn);
+});
+it('refuses unsupported wet stair destination support without installing prospective state',async()=>{
+ const {level,c,wet}=await wetStairFixture();
+ // Traversal accepts this static stair support; wet admission requires inert block0.
+ level.layers[0][cellIndex(level,{...wet,z:0})]=(16<<11)|2;
+ const commands:PlayerCommand[]=[{mercenaryId:3,action:'forward'}],before=structuredClone({level,c,commands});
+ expect(()=>stepWet(level,c.session,c.world,commands)).toThrow('Wet traversal refused atomically: unsupported wet support/search/descent');
+ expect({level,c,commands}).toEqual(before);
+});
 it.each([[3,0],[0,3],[2,1],[1,2]])('retirement order %j preserves all four heads on movement, turning and later ticks',async(retired,active)=>{
  const {level,baseline}=await fixture();level.id='synthetic-extraction-v1';level.layers[0][cellIndex(level,level.exit)]=(3<<11)|2;
  for(const x of [5,7])level.layers[0][cellIndex(level,{x,y:1,z:1})]=2;
